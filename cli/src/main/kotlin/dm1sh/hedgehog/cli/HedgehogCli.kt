@@ -111,6 +111,8 @@ data class CliOptions(
     var configPath: File? = null,
     var saveConfig: Boolean = false,
     var quiet: Boolean = false,
+    /* Stream diagnostics (retries, fallback decisions, per-part warnings) are off unless asked for. */
+    var verbose: Boolean = false,
     var showHelp: Boolean = false,
     var showVersion: Boolean = false
 )
@@ -203,7 +205,7 @@ fun main(args: Array<String>) {
             val opts = parseArgs(args)
 
             if (opts.showVersion) {
-                val ver = object {}.javaClass.`package`?.implementationVersion ?: "1.3.7"
+                val ver = object {}.javaClass.`package`?.implementationVersion ?: "1.4.0"
                 println("hedgehog-cli $ver")
                 return@runBlocking
             }
@@ -350,6 +352,7 @@ private fun loadConfigIntoOptions(configFile: File, opts: CliOptions) {
                 }
                 "timeout", "timeout_sec", "restart_delay" -> value.toIntOrNull()?.let { t -> opts.timeoutSec = t }
                 "quiet" -> opts.quiet = parseBoolConfig(value)
+                "verbose" -> opts.verbose = parseBoolConfig(value)
             }
         }
     } catch (e: Exception) {
@@ -391,6 +394,7 @@ private fun saveConfigFromOptions(opts: CliOptions, targetFile: File): Boolean {
             appendLine("# idle timeout in seconds (alias: restart_delay); 0 = no timeout")
             appendLine("timeout = ${opts.timeoutSec}")
             appendLine("quiet = ${opts.quiet}")
+            appendLine("verbose = ${opts.verbose}")
         }
         BookConversionIndex.writeBytesAtomically(targetFile, content.toByteArray(Charsets.UTF_8))
     } catch (e: Exception) {
@@ -439,6 +443,7 @@ private fun parseArgs(args: Array<String>): CliOptions {
             arg == "-h" || arg == "--help" -> opts.showHelp = true
             arg == "-V" || arg == "--version" -> opts.showVersion = true
             arg == "-q" || arg == "--quiet" -> opts.quiet = true
+            arg == "--verbose" || arg == "-v" -> opts.verbose = true
 
             arg == "-i" || arg == "--input" -> opts.inputs.add(requireNext(arg))
             arg.startsWith("--input=") -> opts.inputs.add(arg.substringAfter("="))
@@ -689,6 +694,7 @@ private fun printHelp() {
           -c, --config <file>              Load configuration file (default: ~/.config/hedgehog/config.ini)
           --save-config [file]             Generate/save configuration file from the passed CLI arguments
           -q, --quiet                      Suppress progress output
+          -v, --verbose                    Show stream diagnostics (retries, fallbacks, per-part warnings)
           -h, --help                       Show this help message
           -V, --version                    Show version
 
@@ -1495,11 +1501,13 @@ private suspend fun runConversion(opts: CliOptions): Int {
             "Hedgehog CLI: $total parts • $totalChunksCount chapters/chunks • Mode: $modeLabel • Format: $fmtLabel • " +
                 "Streams: $idleTimeoutLabel idle timeout, retry ~4 s (\u00B120 %)"
         )
-        ProxySupport.fromEnvironment()?.let { proxy ->
-            System.err.println(
-                "Network: using proxy ${proxy.description}" +
-                    if (proxy.noProxy.isEmpty()) "" else " (bypassing ${proxy.noProxy.joinToString(", ")})"
-            )
+        if (opts.verbose) {
+            ProxySupport.fromEnvironment()?.let { proxy ->
+                System.err.println(
+                    "Network: using proxy ${proxy.description}" +
+                        if (proxy.noProxy.isEmpty()) "" else " (bypassing ${proxy.noProxy.joinToString(", ")})"
+                )
+            }
         }
     }
 
@@ -1516,8 +1524,13 @@ private suspend fun runConversion(opts: CliOptions): Int {
     val networkDownReported = java.util.concurrent.atomic.AtomicBoolean(false)
     val streamErrorCount = AtomicInteger(0)
 
-    /* Keeps the progress line readable while reporting stream diagnostics on stderr. */
+    /*
+     * Per-stream diagnostics (retries, fallback decisions, per-part warnings) are verbose-only:
+     * a normal run of a healthy book should print the banner, the progress line and the result.
+     * Errors that end a part or the run are printed regardless.
+     */
     fun cliDiagnostic(message: String) {
+        if (!opts.verbose) return
         synchronized(progressPrintLock) {
             System.err.print("\r")
             System.err.println("Warning: $message")
@@ -1803,9 +1816,15 @@ private suspend fun runConversion(opts: CliOptions): Int {
                         val rawPartData = partData
                         if (rawPartData == null || rawPartData.isEmpty()) {
                             failedAtomic.incrementAndGet()
-                            cliDiagnostic(
-                                "part ${spec.index + 1}: gave up, no audio was synthesized for it"
-                            )
+                            if (!opts.quiet) {
+                                synchronized(progressPrintLock) {
+                                    System.err.print("\r")
+                                    System.err.println(
+                                        "Error: part ${spec.index + 1}: no audio was synthesized for it."
+                                    )
+                                    System.err.flush()
+                                }
+                            }
                             return@launch
                         }
 
@@ -1817,13 +1836,9 @@ private suspend fun runConversion(opts: CliOptions): Int {
                                 opusData
                             } else {
                                 /* Keep the raw part: chapter assembly transcodes it later. */
-                                if (!opts.quiet) {
-                                    synchronized(progressPrintLock) {
-                                        System.err.println(
-                                            "\nWarning: Opus encoding failed for part ${spec.index + 1}, keeping .$partExt part."
-                                        )
-                                    }
-                                }
+                                cliDiagnostic(
+                                    "part ${spec.index + 1}: Opus encoding failed, keeping the .$partExt part"
+                                )
                                 rawPartData
                             }
                         } else {
@@ -1967,9 +1982,11 @@ private suspend fun runConversion(opts: CliOptions): Int {
     }
 
     if (!opts.quiet) {
-        val streamErrorsTotal = streamErrorCount.get()
-        if (streamErrorsTotal > 0) {
-            System.err.println("Stream errors: $streamErrorsTotal retried attempt(s) in total.")
+        if (opts.verbose) {
+            val streamErrorsTotal = streamErrorCount.get()
+            if (streamErrorsTotal > 0) {
+                System.err.println("Stream errors: $streamErrorsTotal retried attempt(s) in total.")
+            }
         }
         System.err.println(
             "Completed in ${formatClockDuration(totalElapsedMs)} • " +
