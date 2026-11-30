@@ -21,10 +21,12 @@ object OfflineInstaller {
         "Ryan" to emptyList()
     )
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val httpClient = ProxySupport.apply(
+        OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS),
+        ProxySupport.fromEnvironment()
+    ).build()
 
     suspend fun install(
         programDir: File,

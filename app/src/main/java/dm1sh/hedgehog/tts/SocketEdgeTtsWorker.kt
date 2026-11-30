@@ -50,6 +50,12 @@ object SocketEdgeTtsWorker {
     private const val BING_PORT = 443
     private val AUDIO_SEP_BYTES = "Path:audio\r\n".toByteArray(Charsets.UTF_8)
 
+    /**
+     * Proxy from the environment, read once. Null on Android, where there are no such variables
+     * and the system network stack already handles any VPN/proxy configuration.
+     */
+    private val proxySettings: ProxySupport.Settings? by lazy { ProxySupport.fromEnvironment() }
+
     private val probeExecutor = Executors.newCachedThreadPool()
     private val lastReachableCheckMsec = AtomicLong(0L)
     private val lastReachableResult = AtomicBoolean(true)
@@ -69,10 +75,12 @@ object SocketEdgeTtsWorker {
         }
         val future = probeExecutor.submit<Boolean> {
             try {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(BING_HOST, BING_PORT), timeoutMs.toInt())
-                    true
-                }
+                /*
+                 * Go the same way a request would: through the proxy when one is configured.
+                 * A direct TCP check would report "unreachable" on every proxied network.
+                 */
+                ProxySupport.openTcp(BING_HOST, BING_PORT, timeoutMs.toInt(), proxySettings)
+                true
             } catch (_: Throwable) {
                 false
             }
@@ -121,7 +129,7 @@ object SocketEdgeTtsWorker {
             maxRequests = 256
             maxRequestsPerHost = 256
         }
-        OkHttpClient.Builder()
+        ProxySupport.apply(OkHttpClient.Builder(), proxySettings)
             .dispatcher(dispatcher)
             .sslSocketFactory(
                 SecMsGecGenerator.tls12NoSessionReuseSocketFactory,

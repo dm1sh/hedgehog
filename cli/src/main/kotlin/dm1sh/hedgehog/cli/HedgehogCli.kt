@@ -9,6 +9,7 @@ import dm1sh.hedgehog.model.DefaultVoices
 import dm1sh.hedgehog.tts.OfflineInstaller
 import dm1sh.hedgehog.tts.OfflineTtsEngine
 import dm1sh.hedgehog.tts.OpusConverter
+import dm1sh.hedgehog.tts.ProxySupport
 import dm1sh.hedgehog.tts.SecMsGecGenerator
 import dm1sh.hedgehog.tts.SocketEdgeTtsWorker
 import kotlinx.coroutines.CancellationException
@@ -149,6 +150,17 @@ private data class ChunkJobSpec(
  * InvalidPathException for every Cyrillic/CJK book title, BookConversionIndex.moveFileAtomically()
  * fails, and the run ended with nothing but "Synthesis or encoding failed". Probe the NIO path.
  */
+/* A proxy variable that cannot be parsed would silently leave the CLI connecting directly. */
+private fun proxyEnvironmentProblem(): String? {
+    val raw = System.getenv("HTTPS_PROXY") ?: System.getenv("https_proxy")
+        ?: System.getenv("ALL_PROXY") ?: System.getenv("all_proxy")
+        ?: System.getenv("HTTP_PROXY") ?: System.getenv("http_proxy")
+    if (raw.isNullOrBlank() || ProxySupport.parse(raw) != null) return null
+    return "cannot use the proxy '$raw' from the environment; only http://, https://, " +
+        "socks4://, socks5:// and socks5h:// URLs (or host:port) are supported. " +
+        "Connecting directly instead."
+}
+
 private fun javaFileNameEncodingProblem(): String? {
     return try {
         val sample = Paths.get(
@@ -702,6 +714,11 @@ private fun printHelp() {
           # Download offline voices or list available voices on Linux
           hedgehog-cli --download-offline-voices --voices-dir ~/EdgeTTS/Voices
           hedgehog-cli --list-voices
+
+        Environment:
+          HTTPS_PROXY, ALL_PROXY, HTTP_PROXY (or the lowercase forms) and NO_PROXY are honored,
+          e.g. HTTPS_PROXY=socks5://127.0.0.1:1080 hedgehog-cli -i book.fb2 -o ./out
+          Supported schemes: http://, https://, socks4://, socks5://, socks5h:// or host:port.
         """.trimIndent()
     )
 }
@@ -861,10 +878,12 @@ private fun resolveOnlineVoiceName(requested: String, availableOnline: List<Stri
 }
 
 private fun fetchOnlineVoicesOrDefault(): List<String> {
-    val client = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .build()
+    val client = ProxySupport.apply(
+        OkHttpClient.Builder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS),
+        ProxySupport.fromEnvironment()
+    ).build()
     val url = "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/voices/list?trustedclienttoken=${SecMsGecGenerator.TRUSTED_CLIENT_TOKEN}"
     val req = Request.Builder().url(url).build()
     return try {
@@ -1424,6 +1443,10 @@ private suspend fun runConversion(opts: CliOptions): Int {
 
     val totalChunksCount = chunkSpecs.size
 
+    proxyEnvironmentProblem()?.let { problem ->
+        System.err.println("Warning: $problem")
+    }
+
     javaFileNameEncodingProblem()?.let { problem ->
         System.err.println("Error: $problem")
         return 2
@@ -1472,6 +1495,12 @@ private suspend fun runConversion(opts: CliOptions): Int {
             "Hedgehog CLI: $total parts • $totalChunksCount chapters/chunks • Mode: $modeLabel • Format: $fmtLabel • " +
                 "Streams: $idleTimeoutLabel idle timeout, retry ~4 s (\u00B120 %)"
         )
+        ProxySupport.fromEnvironment()?.let { proxy ->
+            System.err.println(
+                "Network: using proxy ${proxy.description}" +
+                    if (proxy.noProxy.isEmpty()) "" else " (bypassing ${proxy.noProxy.joinToString(", ")})"
+            )
+        }
     }
 
     val savedPartsAtomic = AtomicInteger(0)

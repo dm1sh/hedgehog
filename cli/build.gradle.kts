@@ -37,6 +37,7 @@ sourceSets {
                 "dm1sh/hedgehog/book/BookConversionIndex.kt",
                 "dm1sh/hedgehog/book/ProcessingFile.kt",
                 "dm1sh/hedgehog/book/TextsConverter.kt",
+                "dm1sh/hedgehog/tts/ProxySupport.kt",
                 "dm1sh/hedgehog/tts/SecMsGecGenerator.kt",
                 "dm1sh/hedgehog/tts/SocketEdgeTtsWorker.kt",
                 "dm1sh/hedgehog/tts/OfflineInstaller.kt",

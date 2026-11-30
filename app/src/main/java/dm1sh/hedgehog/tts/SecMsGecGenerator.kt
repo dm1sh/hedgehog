@@ -245,9 +245,12 @@ object SecMsGecGenerator {
         val tls12Spec = ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
             .tlsVersions(TlsVersion.TLS_1_2)
             .build()
-        return OkHttpClient.Builder()
-            .sslSocketFactory(tls12NoSessionReuseSocketFactory, systemTrustManager)
-            .connectionSpecs(listOf(tls12Spec))
+        return ProxySupport.apply(
+            OkHttpClient.Builder()
+                .sslSocketFactory(tls12NoSessionReuseSocketFactory, systemTrustManager)
+                .connectionSpecs(listOf(tls12Spec)),
+            ProxySupport.fromEnvironment()
+        )
             .connectTimeout(connectTimeoutSec, TimeUnit.SECONDS)
             .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
             .build()
