@@ -26,6 +26,8 @@ import org.json.JSONArray
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.Paths
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -140,6 +142,29 @@ private data class ChunkJobSpec(
     val bookMetadata: BookAudioMetadata,
     val voice: String
 )
+
+/*
+ * NIO paths go through sun.jnu.encoding, java.io.File does not. On a C/POSIX locale Linux run
+ * (docker images, minimal servers) that encoding is US-ASCII: Paths.get() then throws
+ * InvalidPathException for every Cyrillic/CJK book title, BookConversionIndex.moveFileAtomically()
+ * fails, and the run ended with nothing but "Synthesis or encoding failed". Probe the NIO path.
+ */
+private fun javaFileNameEncodingProblem(): String? {
+    return try {
+        val sample = Paths.get(
+            System.getProperty("java.io.tmpdir"),
+            "hedgehog-\u00e9\u0436-encoding-probe"
+        )
+        Files.write(sample, byteArrayOf(0))
+        Files.delete(sample)
+        null
+    } catch (_: Throwable) {
+        val jnu = System.getProperty("sun.jnu.encoding") ?: "unknown"
+        "this JVM cannot create file names outside ASCII (sun.jnu.encoding=$jnu), so book " +
+            "titles with non-ASCII characters cannot be saved. Run the CLI with a UTF-8 locale: " +
+            "LANG=C.UTF-8 hedgehog-cli ... (the packaged binary does this by itself)"
+    }
+}
 
 fun main(args: Array<String>) {
     val shutdownHook = Thread({
@@ -1399,6 +1424,11 @@ private suspend fun runConversion(opts: CliOptions): Int {
 
     val totalChunksCount = chunkSpecs.size
 
+    javaFileNameEncodingProblem()?.let { problem ->
+        System.err.println("Error: $problem")
+        return 2
+    }
+
     val bookWorkDirs = HashMap<String, File>()
     val bookIndices = HashMap<String, BookConversionIndex>()
     val bookRemainingChunks = ConcurrentHashMap<String, AtomicInteger>()
@@ -1579,7 +1609,7 @@ private suspend fun runConversion(opts: CliOptions): Int {
         kotlinx.coroutines.coroutineScope {
             val masterScope = this
             val childJobs = java.util.Collections.synchronizedList(mutableListOf<Job>())
-            while (isActive && !interruptedByUser && savedPartsAtomic.get() < total && failedAtomic.get() == 0) {
+            while (isActive && !interruptedByUser && savedPartsAtomic.get() < total) {
                 val savedCount = savedPartsAtomic.get()
                 val maxWindow = savedCount + effectiveThreads
                 val nextIdx = launchedAtomic.get()
@@ -1698,7 +1728,7 @@ private suspend fun runConversion(opts: CliOptions): Int {
                                 isPreview = false,
                                 fallbackToOfflineOnError = hasOfflineFallback,
                                 isPaused = { false },
-                                isCancelled = { interruptedByUser || !isActive || failedAtomic.get() > 0 },
+                                isCancelled = { interruptedByUser || !isActive },
                                 onStatusUpdate = {},
                                 onDiagnostic = { msg ->
                                     val errors = partStreamErrors.incrementAndGet()
@@ -1714,7 +1744,7 @@ private suspend fun runConversion(opts: CliOptions): Int {
                             }
                         }
 
-                        if ((partData == null || partData.isEmpty()) && isActive && !interruptedByUser && failedAtomic.get() == 0) {
+                        if ((partData == null || partData.isEmpty()) && isActive && !interruptedByUser) {
                             if (offlineInstalled != null && (opts.offlineMode || opts.allowOfflineFallback)) {
                                 if (!opts.offlineMode && !interruptedByUser) {
                                     cliDiagnostic(
@@ -1730,7 +1760,7 @@ private suspend fun runConversion(opts: CliOptions): Int {
                                     lowBitrate = opts.lowBitrate,
                                     isPreview = false,
                                     isPaused = { false },
-                                    isCancelled = { interruptedByUser || !isActive || failedAtomic.get() > 0 },
+                                    isCancelled = { interruptedByUser || !isActive },
                                     onStatusUpdate = {}
                                 )
                                 partExt = "wav"
@@ -1744,6 +1774,9 @@ private suspend fun runConversion(opts: CliOptions): Int {
                         val rawPartData = partData
                         if (rawPartData == null || rawPartData.isEmpty()) {
                             failedAtomic.incrementAndGet()
+                            cliDiagnostic(
+                                "part ${spec.index + 1}: gave up, no audio was synthesized for it"
+                            )
                             return@launch
                         }
 
@@ -1897,7 +1930,10 @@ private suspend fun runConversion(opts: CliOptions): Int {
     }
 
     if (failedAtomic.get() > 0) {
-        System.err.println("Error: Synthesis or encoding failed after ${formatClockDuration(totalElapsedMs)}.")
+        System.err.println(
+            "Error: ${failedAtomic.get()} of $total part(s) could not be synthesized or saved " +
+                "after ${formatClockDuration(totalElapsedMs)}."
+        )
         return 1
     }
 
@@ -1919,9 +1955,13 @@ private suspend fun runConversion(opts: CliOptions): Int {
 
 /* Reports the timeout the shared worker will really apply, not just the configured number. */
 private fun formatIdleTimeoutLabel(timeoutSec: Int): String {
-    val configuredMsec = if (timeoutSec <= 0) 0L else timeoutSec * 1000L
+    val configuredMsec = if (timeoutSec <= 0) Long.MAX_VALUE else timeoutSec * 1000L
     val effectiveMsec = SocketEdgeTtsWorker.effectiveStallTimeoutMsec(configuredMsec)
-    return if (effectiveMsec >= Long.MAX_VALUE / 2) "\u221E (no timeout)" else "${effectiveMsec / 1000L}s"
+    return when {
+        effectiveMsec >= Long.MAX_VALUE / 2 -> "\u221E (no timeout)"
+        configuredMsec >= 10_000_000L -> "${effectiveMsec / 1000L}s (stall guard for the 10000 s step)"
+        else -> "${effectiveMsec / 1000L}s"
+    }
 }
 
 private fun formatClockDuration(elapsedMs: Long): String {
@@ -2117,7 +2157,11 @@ private fun assembleCliChunk(
 
         val tmpDir = targetFile.parentFile ?: bookWorkDir
         tmpDir.mkdirs()
-        val tmpFile = File(tmpDir, ".${targetFile.name}.tmp")
+        /*
+         * Keep the real extension: ffmpeg chooses the muxer by it, and a ".opus.tmp" name
+         * (or a leading dot, which hides the extension) makes it fail with "Invalid argument".
+         */
+        val tmpFile = File(tmpDir, "hedgehog_part_${System.nanoTime()}.opus")
         try {
             if (!OpusConverter.mergeOpusFiles(opusInputs, tmpFile.absolutePath)) return null
             if (interruptedByUser) return null

@@ -3529,7 +3529,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return finalizeAppChunkFile(outFile, File(opusInputs[0]), partFiles, chunkSpec, bookIndex)
             }
 
-            val tmpFile = File(outDir, ".${finalBaseName}.opus.tmp")
+            /*
+             * Keep the real extension: ffmpeg chooses the muxer by it, so a ".opus.tmp" name makes
+             * it fail with "Invalid argument", which used to surface as a failed chapter.
+             */
+            val tmpFile = File(outDir, "hedgehog_${finalBaseName}_${System.nanoTime()}.opus")
             try {
                 if (!OpusConverter.mergeOpusFiles(opusInputs, tmpFile.absolutePath)) return false
                 if (runIdGen.get() != rid) return false

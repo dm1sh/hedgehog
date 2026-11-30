@@ -32,6 +32,8 @@ import kotlin.coroutines.coroutineContext
  */
 object SocketEdgeTtsWorker {
     private const val PREVIEW_TIMEOUT_MSEC = 30_000L
+    /* Stall guard used when the configured value is the 10 000 s step, i.e. "as long as possible". */
+    private const val DEFAULT_STALL_TIMEOUT_MSEC = 60_000L
 
     /*
      * A failed stream waits 4 s on average before reconnecting, like EdgeTTS, but the actual
@@ -42,6 +44,8 @@ object SocketEdgeTtsWorker {
     private const val STREAM_RESTART_JITTER = 0.20
     /* Socket poll cadence while waiting for the server (EdgeTTS POLL_INTERVAL_MSEC). */
     private const val STREAM_POLL_INTERVAL_MSEC = 100L
+    /* Dead-peer detection; EdgeTTS does not ping, but without it a dead socket hangs forever. */
+    private const val WS_PING_INTERVAL_SEC = 15L
     private const val BING_HOST = "api.msedgeservices.com"
     private const val BING_PORT = 443
     private val AUDIO_SEP_BYTES = "Path:audio\r\n".toByteArray(Charsets.UTF_8)
@@ -85,14 +89,19 @@ object SocketEdgeTtsWorker {
     }
 
     /**
-     * Idle (stall) timeout a stream is really given for the configured [timeoutMsec]:
-     * previews always use 30 s, everything else uses the configured value verbatim, where the
-     * "∞" setting / 0 means no stall timeout at all — like EdgeTTS, where only a socket close
-     * ends such a stream. Both frontends share this so the CLI reports the real value.
+     * Idle (stall) timeout a stream is really given for the configured [timeoutMsec].
+     *
+     * Previews always use 30 s. An explicit no-timeout — the app's "∞" step, `--timeout 0`, both
+     * passed as [Long.MAX_VALUE] — means a stream is only ended by a socket close, like EdgeTTS.
+     * The 10 000 s step is the largest selectable value and is the default; taken literally it
+     * would leave a silent stream hanging for almost three hours, so it keeps the 60 s stall
+     * guard, and every smaller value is used as-is. Both frontends share this so the CLI always
+     * reports the value that is really applied.
      */
     fun effectiveStallTimeoutMsec(timeoutMsec: Long, isPreview: Boolean = false): Long = when {
         isPreview -> PREVIEW_TIMEOUT_MSEC
-        timeoutMsec <= 0L -> Long.MAX_VALUE
+        timeoutMsec <= 0L || timeoutMsec >= Long.MAX_VALUE / 2 -> Long.MAX_VALUE
+        timeoutMsec >= 10_000_000L -> DEFAULT_STALL_TIMEOUT_MSEC
         else -> timeoutMsec
     }
 
@@ -121,6 +130,9 @@ object SocketEdgeTtsWorker {
             .connectionSpecs(listOf(tls12Spec))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
+            /* A silently dead socket (VPN switch, NAT rebind) otherwise never surfaces: no FIN,
+             * no RST, and the stall timeout can be "no timeout". A ping turns it into a retry. */
+            .pingInterval(WS_PING_INTERVAL_SEC, TimeUnit.SECONDS)
             .build()
     }
 
@@ -174,6 +186,12 @@ object SocketEdgeTtsWorker {
         }
 
         var failedAttempts = 0
+        /*
+         * Connection-level failure streak. Only this decides when to give up and use the offline
+         * voice: one stream reset followed by one unlucky connect no longer counts as "no network",
+         * which used to drop perfectly healthy parts onto the offline voice within seconds.
+         */
+        var consecutiveConnectFailures = 0
         /* Last attempt's failure reason, reported once together with the retry decision. */
         val lastError = AtomicReference<String?>(null)
 
@@ -204,6 +222,13 @@ object SocketEdgeTtsWorker {
                 lastError = lastError
             )
 
+            if (wsOpened.get()) {
+                /* The endpoint did answer; a later failure is a stream reset, not a dead network. */
+                consecutiveConnectFailures = 0
+            } else {
+                consecutiveConnectFailures++
+            }
+
             if (result != null && result.isNotEmpty()) {
                 lastReachableResult.set(true)
                 lastReachableCheckMsec.set(System.currentTimeMillis())
@@ -219,6 +244,11 @@ object SocketEdgeTtsWorker {
                 continue
             }
 
+            /* The caller stopped us (stop button, Ctrl+C): a normal end, not a failure. */
+            if (isCancelled()) {
+                return null
+            }
+
             failedAttempts++
             SecMsGecGenerator.reportError(syncBlocking = failedAttempts == 1)
 
@@ -232,8 +262,10 @@ object SocketEdgeTtsWorker {
 
             // If an offline fallback voice is available and the WebSocket could not connect
             // (e.g. internet is off while VPN is on), return null so caller falls back to offline TTS.
-            if (fallbackToOfflineOnError && !wsOpened.get() && failedAttempts >= 2) {
-                onDiagnostic("$reason; could not open $BING_HOST $failedAttempts time(s), switching to offline voice")
+            if (fallbackToOfflineOnError && !wsOpened.get() && consecutiveConnectFailures >= 3 &&
+                !isOnlineReachable(forceRefresh = true)
+            ) {
+                onDiagnostic("$reason; could not open $BING_HOST $consecutiveConnectFailures time(s), switching to offline voice")
                 return null
             }
 

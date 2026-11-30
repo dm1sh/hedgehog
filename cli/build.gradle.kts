@@ -96,6 +96,11 @@ tasks.register("executableCli") {
         val outBin = File(jarFile.parentFile, "hedgehog-cli")
         val stub = (
             "#!/usr/bin/env sh\n" +
+                "# A C/POSIX locale makes the JVM write '?' instead of non-ASCII file names.\n" +
+                "case \"\$(locale charmap 2>/dev/null)\" in\n" +
+                "  UTF-8|utf8) ;;\n" +
+                "  *) export LC_ALL=C.UTF-8 ;;\n" +
+                "esac\n" +
                 "if java --enable-native-access=ALL-UNNAMED -version >/dev/null 2>&1; then\n" +
                 "  exec java --enable-native-access=ALL-UNNAMED -Dfile.encoding=UTF-8 -jar \"\$0\" \"\$@\"\n" +
                 "fi\n" +
