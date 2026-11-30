@@ -17,6 +17,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -32,8 +33,13 @@ import kotlin.coroutines.coroutineContext
 object SocketEdgeTtsWorker {
     private const val PREVIEW_TIMEOUT_MSEC = 30_000L
 
-    /* Like EdgeTTS: a failed stream always waits the same 4 s before reconnecting. */
+    /*
+     * A failed stream waits 4 s on average before reconnecting, like EdgeTTS, but the actual
+     * delay is spread by ±[STREAM_RESTART_JITTER] so that dozens of streams failing together
+     * (endpoint throttling, a VPN blip) do not reconnect in lockstep and get reset again.
+     */
     private const val STREAM_RESTART_DELAY_MSEC = 4000L
+    private const val STREAM_RESTART_JITTER = 0.20
     /* Socket poll cadence while waiting for the server (EdgeTTS POLL_INTERVAL_MSEC). */
     private const val STREAM_POLL_INTERVAL_MSEC = 100L
     private const val BING_HOST = "api.msedgeservices.com"
@@ -89,6 +95,14 @@ object SocketEdgeTtsWorker {
         timeoutMsec <= 0L -> Long.MAX_VALUE
         else -> timeoutMsec
     }
+
+    /**
+     * 4 s spread by ±20 %, i.e. 3.2-4.8 s (mean 4 s), so parallel retries stay de-synchronized.
+     * EdgeTTS uses a fixed 4 s; the mean is kept identical, only the spread is added.
+     */
+    fun restartDelayMsec(): Long =
+        (STREAM_RESTART_DELAY_MSEC * (1.0 + (ThreadLocalRandom.current().nextDouble() * 2.0 - 1.0) * STREAM_RESTART_JITTER))
+            .toLong()
 
     private val wsClient: OkHttpClient by lazy {
         val tls12Spec = ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
@@ -224,7 +238,7 @@ object SocketEdgeTtsWorker {
             }
 
             onStatusUpdate("KEY_ERROR_RERUN")
-            val restartDelayMs = STREAM_RESTART_DELAY_MSEC
+            val restartDelayMs = restartDelayMsec()
             onDiagnostic(
                 "$reason; retrying in " +
                     "${"%.1f".format(Locale.US, restartDelayMs / 1000.0)} s (attempt ${failedAttempts + 1})"

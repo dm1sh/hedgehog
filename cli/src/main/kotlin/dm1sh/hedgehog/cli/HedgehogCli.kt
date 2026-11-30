@@ -1440,7 +1440,7 @@ private suspend fun runConversion(opts: CliOptions): Int {
         val idleTimeoutLabel = formatIdleTimeoutLabel(opts.timeoutSec)
         System.err.println(
             "Hedgehog CLI: $total parts • $totalChunksCount chapters/chunks • Mode: $modeLabel • Format: $fmtLabel • " +
-                "Streams: $idleTimeoutLabel idle timeout, retry 4 s"
+                "Streams: $idleTimeoutLabel idle timeout, retry ~4 s (\u00B120 %)"
         )
     }
 
