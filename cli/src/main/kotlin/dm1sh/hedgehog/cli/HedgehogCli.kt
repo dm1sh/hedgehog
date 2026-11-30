@@ -46,6 +46,9 @@ private const val MAX_THREADS_LIMIT = 100
 private const val DEFAULT_RATE = 50
 /* Same idle timeout as AppSettings.DEFAULT_RESTART_DELAY, which the app treats as seconds. */
 private const val DEFAULT_RESTART_DELAY_SEC = 10000
+/* Launcher cadence of the app: 100 ms after an online launch, 1000 ms while all slots are busy. */
+private const val LAUNCH_PACING_MS = 100L
+private const val IDLE_POLL_MS = 1000L
 private const val HEX_DIGITS = "0123456789abcdef"
 private val LEGACY_PART_EXTS = arrayOf("wav", "mp3")
 private val PART_FILE_EXTS = arrayOf("wav", "mp3", "opus")
@@ -1437,7 +1440,7 @@ private suspend fun runConversion(opts: CliOptions): Int {
         val idleTimeoutLabel = formatIdleTimeoutLabel(opts.timeoutSec)
         System.err.println(
             "Hedgehog CLI: $total parts • $totalChunksCount chapters/chunks • Mode: $modeLabel • Format: $fmtLabel • " +
-                "Streams: $idleTimeoutLabel idle timeout, retry backoff 4-30 s"
+                "Streams: $idleTimeoutLabel idle timeout, retry 4 s"
         )
     }
 
@@ -1470,11 +1473,11 @@ private suspend fun runConversion(opts: CliOptions): Int {
         networkDownReported.set(true)
         if (offlineInstalled != null && opts.allowOfflineFallback) {
             cliDiagnostic(
-                "speech.platform.bing.com:443 is unreachable, using offline voice '${offlineInstalled.folderName}'"
+                "api.msedgeservices.com:443 is unreachable, using offline voice '${offlineInstalled.folderName}'"
             )
         } else {
             cliDiagnostic(
-                "speech.platform.bing.com:443 is unreachable and no offline voice is installed, " +
+                "api.msedgeservices.com:443 is unreachable and no offline voice is installed, " +
                     "still trying online synthesis"
             )
         }
@@ -1669,13 +1672,13 @@ private suspend fun runConversion(opts: CliOptions): Int {
                                     shouldUseOnline = false
                                     if (networkDownReported.compareAndSet(false, true)) {
                                         cliDiagnostic(
-                                            "speech.platform.bing.com:443 is unreachable, using offline voice " +
+                                            "api.msedgeservices.com:443 is unreachable, using offline voice " +
                                                 "'${offlineInstalled?.folderName}'"
                                         )
                                     }
                                 } else if (networkDownReported.compareAndSet(false, true)) {
                                     cliDiagnostic(
-                                        "speech.platform.bing.com:443 is unreachable and no offline voice is " +
+                                        "api.msedgeservices.com:443 is unreachable and no offline voice is " +
                                             "installed, still trying online synthesis"
                                     )
                                 }
@@ -1826,10 +1829,10 @@ private suspend fun runConversion(opts: CliOptions): Int {
                     }
                     childJobs.add(job)
                     if (!opts.offlineMode) {
-                        delay(100)
+                        delay(LAUNCH_PACING_MS)
                     }
                 } else {
-                    delay(50)
+                    delay(IDLE_POLL_MS)
                     val nowElapsed = elapsedMillis()
                     if (!interruptedByUser && nowElapsed - lastTickReportMs >= 1000L) {
                         lastTickReportMs = nowElapsed
@@ -1917,9 +1920,8 @@ private suspend fun runConversion(opts: CliOptions): Int {
 /* Reports the timeout the shared worker will really apply, not just the configured number. */
 private fun formatIdleTimeoutLabel(timeoutSec: Int): String {
     val configuredMsec = if (timeoutSec <= 0) 0L else timeoutSec * 1000L
-    val effectiveSec = SocketEdgeTtsWorker.effectiveStallTimeoutMsec(configuredMsec) / 1000L
-    val usesWorkerDefault = configuredMsec <= 0L || configuredMsec >= 10_000_000L
-    return if (usesWorkerDefault) "${effectiveSec}s (worker default)" else "${effectiveSec}s"
+    val effectiveMsec = SocketEdgeTtsWorker.effectiveStallTimeoutMsec(configuredMsec)
+    return if (effectiveMsec >= Long.MAX_VALUE / 2) "\u221E (no timeout)" else "${effectiveMsec / 1000L}s"
 }
 
 private fun formatClockDuration(elapsedMs: Long): String {

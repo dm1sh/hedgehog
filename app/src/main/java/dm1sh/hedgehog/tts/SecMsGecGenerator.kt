@@ -94,7 +94,7 @@ object SecMsGecGenerator {
 
     /**
      * SSLSocketFactory that creates a fresh TLSv1.2 SSLContext per socket,
-     * disables TLS session tickets (which cause speech.platform.bing.com / Azure Front Door
+     * disables TLS session tickets (which cause api.msedgeservices.com / Azure Front Door
      * to return CN=*.azureedge.net on resumed sessions), and preserves SNI.
      */
     val tls12NoSessionReuseSocketFactory: SSLSocketFactory by lazy {
@@ -355,7 +355,7 @@ object SecMsGecGenerator {
     private fun fetchServerSkew(): Double {
         return try {
             val req = Request.Builder()
-                .url("https://speech.platform.bing.com/")
+                .url("https://api.msedgeservices.com/")
                 .head()
                 .build()
             syncHttpClient.newCall(req).execute().use { resp ->

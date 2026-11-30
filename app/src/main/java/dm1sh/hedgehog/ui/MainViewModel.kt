@@ -3218,10 +3218,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         childJobs.add(job)
                         if (wantOnlineForSpec) {
-                            delay(100)
+                            delay(LAUNCH_PACING_MSEC)
                         }
                     } else {
-                        delay(50)
+                        delay(IDLE_POLL_MSEC)
                     }
                 }
                 while (true) {
@@ -3851,6 +3851,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private const val MERGED_PREFIX = "F"
         private const val MAX_SAVE_PATH_LEN = 220
         private const val PLAYER_KEEP_BEHIND_SENTENCES = 5
+        /* Launcher cadence of EdgeTTS: 100 ms after an online launch, 1000 ms while all slots are busy. */
+        private const val LAUNCH_PACING_MSEC = 100L
+        private const val IDLE_POLL_MSEC = 1000L
         private const val HEX_DIGITS = "0123456789abcdef"
         private val LEGACY_PART_EXTS = arrayOf("wav", "mp3")
         private val PART_FILE_EXTS = arrayOf("wav", "mp3", "opus")

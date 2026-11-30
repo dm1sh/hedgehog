@@ -17,7 +17,6 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Locale
 import java.util.concurrent.Executors
-import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -25,20 +24,19 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 /**
- * Port of SocketEdgeTTS.gd:
- * Synthesizes a single text part via Microsoft Edge ReadAloud WebSocket endpoint
- * (wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1).
+ * Port of SocketEdgeTTS.gd (EdgeTTS 1.0.1.28):
+ * Synthesizes a single text part via the Microsoft Edge ReadAloud WebSocket endpoint
+ * (wss://api.msedgeservices.com/tts/cognitiveservices/websocket/v1).
  * Automatically retries on transient failure or inactivity timeout while respecting pause/stop state.
  */
 object SocketEdgeTtsWorker {
     private const val PREVIEW_TIMEOUT_MSEC = 30_000L
-    private const val DEFAULT_STALL_TIMEOUT_MSEC = 60_000L
 
-    /* Retry backoff: 4 s, 8 s, 16 s, capped at 30 s, ±20 % jitter. */
-    private const val STREAM_RESTART_BASE_DELAY_MSEC = 4000L
-    private const val STREAM_RESTART_MAX_DELAY_MSEC = 30_000L
-    private const val PREVIEW_RESTART_DELAY_MSEC = 300L
-    private const val BING_HOST = "speech.platform.bing.com"
+    /* Like EdgeTTS: a failed stream always waits the same 4 s before reconnecting. */
+    private const val STREAM_RESTART_DELAY_MSEC = 4000L
+    /* Socket poll cadence while waiting for the server (EdgeTTS POLL_INTERVAL_MSEC). */
+    private const val STREAM_POLL_INTERVAL_MSEC = 100L
+    private const val BING_HOST = "api.msedgeservices.com"
     private const val BING_PORT = 443
     private val AUDIO_SEP_BYTES = "Path:audio\r\n".toByteArray(Charsets.UTF_8)
 
@@ -47,7 +45,7 @@ object SocketEdgeTtsWorker {
     private val lastReachableResult = AtomicBoolean(true)
 
     /**
-     * Verifies real TCP/DNS reachability to speech.platform.bing.com:443 with a hard timeout.
+     * Verifies real TCP/DNS reachability to api.msedgeservices.com:443 with a hard timeout.
      * Handles the case where Internet is off while a VPN TUN interface is active and
      * Android's ConnectivityManager still reports NET_CAPABILITY_INTERNET = true.
      */
@@ -81,28 +79,15 @@ object SocketEdgeTtsWorker {
     }
 
     /**
-     * Idle (stall) timeout a stream is actually given for the configured [timeoutMsec]:
-     * previews use 30 s, "no timeout" (<= 0) and the maximum setting (>= 10000 s) fall back
-     * to 60 s. Both frontends share this so the CLI can report the value the app would use.
+     * Idle (stall) timeout a stream is really given for the configured [timeoutMsec]:
+     * previews always use 30 s, everything else uses the configured value verbatim, where the
+     * "∞" setting / 0 means no stall timeout at all — like EdgeTTS, where only a socket close
+     * ends such a stream. Both frontends share this so the CLI reports the real value.
      */
     fun effectiveStallTimeoutMsec(timeoutMsec: Long, isPreview: Boolean = false): Long = when {
         isPreview -> PREVIEW_TIMEOUT_MSEC
-        timeoutMsec <= 0L || timeoutMsec >= 10_000_000L -> DEFAULT_STALL_TIMEOUT_MSEC
+        timeoutMsec <= 0L -> Long.MAX_VALUE
         else -> timeoutMsec
-    }
-
-    /**
-     * Exponential backoff with jitter for the next stream attempt.
-     *
-     * Dozens of parallel streams tend to fail together when the endpoint starts throttling
-     * (the usual cause of mid-stream "Connection reset"). With a fixed delay they would all
-     * reconnect in lockstep 4 s later and get reset again, so the delay grows and is spread out.
-     */
-    fun restartDelayMsec(failedAttempts: Int): Long {
-        val exponent = (failedAttempts - 1).coerceIn(0, 3)
-        val base = (STREAM_RESTART_BASE_DELAY_MSEC shl exponent).coerceAtMost(STREAM_RESTART_MAX_DELAY_MSEC)
-        val jittered = (base * (0.8 + ThreadLocalRandom.current().nextDouble() * 0.4)).toLong()
-        return jittered.coerceIn(1_000L, STREAM_RESTART_MAX_DELAY_MSEC)
     }
 
     private val wsClient: OkHttpClient by lazy {
@@ -226,12 +211,9 @@ object SocketEdgeTtsWorker {
             val reason = lastError.getAndSet(null) ?: "stream ended without any audio"
 
             if (isPreview) {
-                if (failedAttempts >= 2) {
-                    onDiagnostic(reason)
-                    return null
-                }
-                delay(PREVIEW_RESTART_DELAY_MSEC)
-                continue
+                /* Previews do not retry on their own; EdgeTTS waits for the next preview request. */
+                onDiagnostic(reason)
+                return null
             }
 
             // If an offline fallback voice is available and the WebSocket could not connect
@@ -242,7 +224,7 @@ object SocketEdgeTtsWorker {
             }
 
             onStatusUpdate("KEY_ERROR_RERUN")
-            val restartDelayMs = restartDelayMsec(failedAttempts)
+            val restartDelayMs = STREAM_RESTART_DELAY_MSEC
             onDiagnostic(
                 "$reason; retrying in " +
                     "${"%.1f".format(Locale.US, restartDelayMs / 1000.0)} s (attempt ${failedAttempts + 1})"
@@ -252,8 +234,8 @@ object SocketEdgeTtsWorker {
                 if (isPaused()) {
                     break
                 }
-                delay(200)
-                waited += 200L
+                delay(STREAM_POLL_INTERVAL_MSEC)
+                waited += STREAM_POLL_INTERVAL_MSEC
             }
         }
         return null
@@ -283,8 +265,8 @@ object SocketEdgeTtsWorker {
         val muid = SecMsGecGenerator.generateMuid()
         val connectId = SecMsGecGenerator.generateConnectId()
 
-        val url = "wss://$BING_HOST/consumer/speech/synthesize/readaloud/edge/v1?" +
-            "TrustedClientToken=${SecMsGecGenerator.TRUSTED_CLIENT_TOKEN}" +
+        val url = "wss://$BING_HOST/tts/cognitiveservices/websocket/v1?" +
+            "Ocp-Apim-Subscription-Key=${SecMsGecGenerator.TRUSTED_CLIENT_TOKEN}" +
             "&Sec-MS-GEC=$secMsGec" +
             "&Sec-MS-GEC-Version=${SecMsGecGenerator.SEC_MS_GEC_VERSION}" +
             "&ConnectionId=$connectId"

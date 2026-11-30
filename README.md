@@ -128,14 +128,14 @@ This produces a self-executing binary at `cli/build/libs/hedgehog-cli` (and `cli
 
 - **Output defaults** — Opus output (`32 kbps`, fed from `48 kbps` MP3), inline footnotes, chapter splitting and `+50 %` speed, exactly like a fresh app install. Override them with `--mp3`, `--high-bitrate`, `--no-inline-notes`, `--no-chapters` and `--rate <percent>`.
 - **Parallel streams** — `50` by default (`-j/--threads`, clamped to `1..100`, same as the app's thread setting). Offline TTS is additionally bounded to the CPU core count by the shared engine.
-- **Idle timeout** — `--timeout`/`--restart-delay <sec>` is the app's "restart delay" setting and defaults to the same `10000` s; like the app, that value (and `0`, the app's ∞) makes the shared worker apply its 60 s stall timeout, while smaller values are used as-is. The startup banner shows the timeout that is actually applied.
-- **Restart backoff** — after a failed attempt the stream is restarted with exponential backoff (`4 s`, `8 s`, `16 s`, capped at `30 s`, ±20 % jitter). Parallel streams usually fail together when the endpoint throttles, so a fixed delay would make them reconnect in lockstep and get reset again.
-- **Network pre-check** — like the app, the CLI checks `speech.platform.bing.com:443` before opening a stream; if it is unreachable and an offline voice is available, that part is synthesized offline (the warning shows the voice name), otherwise online synthesis is still attempted.
+- **Idle timeout** — `--timeout`/`--restart-delay <sec>` is the app's "restart delay" setting and defaults to `10000` s. `0` means no timeout (the app's ∞), and that setting is now honored as well: a stream is only restarted when it closes, not when it stays silent. Every other value is used as-is. Previews always use `30` s. The startup banner shows the timeout that is actually applied.
+- **Restart delay** — a failed stream reconnects after a fixed `4` s, the same delay the app applies to every attempt.
+- **Network pre-check** — like the app, the CLI checks `api.msedgeservices.com:443` before opening a stream; if it is unreachable and an offline voice is available, that part is synthesized offline (the warning shows the voice name), otherwise online synthesis is still attempted.
 - **Diagnostics** — network errors (with the HTTP status when available), idle timeouts, empty server responses and restart/fallback decisions are printed to **stderr** as `Warning: part N: …`, so they never corrupt the progress line or stdout output paths. A part prints its first error and then every fifth retry, plus `succeeded after N retried attempt(s)` when it recovers, and a total count at the end of the run.
 
 #### `Warning: part N: network error: stream failed: Connection reset`
 
-A mid-stream TCP reset comes from the endpoint itself (or a proxy/VPN on the way) — usually because too many connections are open at once. Each affected part is retried automatically with backoff, so the conversion normally still finishes; if the warnings are frequent, lower the concurrency, e.g. `hedgehog-cli -j 10 book.fb2`. Streams that stay silent longer than the idle timeout (or that hit `--timeout`) are reported and restarted the same way.
+A mid-stream TCP reset comes from the endpoint itself (or a proxy/VPN on the way) — usually because too many connections are open at once. Each affected part is retried automatically after 4 s, so the conversion normally still finishes; if the warnings are frequent, lower the concurrency, e.g. `hedgehog-cli -j 10 book.fb2`. Streams that stay silent longer than the idle timeout (or that hit `--timeout`) are reported and restarted the same way.
 
 `-o`/`--output` accepts two kinds of paths:
 
