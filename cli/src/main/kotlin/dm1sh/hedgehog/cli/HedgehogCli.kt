@@ -221,7 +221,7 @@ fun main(args: Array<String>) {
             }
 
             if (opts.showVersion) {
-                val ver = object {}.javaClass.`package`?.implementationVersion ?: "1.4.0"
+                val ver = object {}.javaClass.`package`?.implementationVersion ?: "1.4.1"
                 println("hedgehog-cli $ver")
                 return@runBlocking
             }
@@ -623,7 +623,21 @@ private fun parseArgs(args: Array<String>): CliOptions {
                 }
             }
 
-            !arg.startsWith("-") -> {
+            /* After -- every remaining word is an input path, even one that starts with a dash. */
+            arg == "--" -> {
+                i++
+                while (i < args.size) {
+                    opts.inputs.add(args[i])
+                    i++
+                }
+                continue
+            }
+
+            /*
+             * Any word without a flag is an input, exactly like -i: a bare dash is stdin, anything
+             * else is a file or a folder. This is why `hedgehog-cli book.fb2 -o out` just works.
+             */
+            arg == "-" || !arg.startsWith("-") -> {
                 opts.inputs.add(arg)
             }
 
@@ -669,7 +683,10 @@ private fun setOutputFormat(opts: CliOptions, raw: String) {
 private fun printHelp() {
     println(
         """
-        Usage: hedgehog-cli [options]
+        Usage: hedgehog-cli [options] [book ...]
+
+        Any argument without a flag is an input file, a folder, or '-' for stdin,
+        exactly like -i/--input, so `hedgehog-cli book.fb2 -o out` works.
 
         Input / Output:
           -i, --input <path>               Input book/text file (.fb2, .epub, .txt, .html, .zip), directory, or '-' for stdin
@@ -723,6 +740,7 @@ private fun printHelp() {
           -q, --quiet                      Suppress progress output
           --verbose                        Show stream diagnostics (retries, fallbacks, per-part warnings)
           --completion <shell>             Print a completion script for bash, fish or zsh to stdout
+          --                               Treat every following argument as an input path
           -h, --help                       Show this help message
           -V, --version                    Show version
 
@@ -1152,7 +1170,7 @@ private fun loadBooksIntoProcessingFile(
     }
 
     if (opts.inputs.isEmpty() && opts.inlineText.isNullOrBlank()) {
-        System.err.println("Error: No input provided. Pass -i <file>, -i - for stdin, or -t <text>. Use --help for usage.")
+        System.err.println("Error: No input provided. Pass a book path, -i <file>, -i - for stdin, or -t <text>. Use --help for usage.")
         return null
     }
 

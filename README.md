@@ -148,6 +148,8 @@ This produces a self-executing binary at `cli/build/libs/hedgehog-cli` (and `cli
 
 A mid-stream TCP reset comes from the endpoint itself (or a proxy/VPN on the way) — usually because too many connections are open at once. Each affected part is retried automatically after about 4 s, so the conversion normally still finishes; run with `--verbose` to see how often it happens and lower the concurrency if it is frequent, e.g. `hedgehog-cli -j 10 book.fb2`. Streams that stay silent longer than the idle timeout (or that hit `--timeout`) are reported and restarted the same way.
 
+**Inputs** — any argument without a flag is an input, exactly like `-i/--input`: a book file, a folder of books, or `-` for stdin. So `hedgehog-cli book.fb2 -o ./out` and `hedgehog-cli book.fb2 other.epub -o ./out` work without `-i`. Options and inputs can be mixed in any order; `--` ends option parsing so a file whose name starts with a dash can still be converted (`hedgehog-cli -o out -- ./-dash.txt`).
+
 `-o`/`--output` accepts two kinds of paths:
 
 - **Save folder** — a directory path (e.g. `-o ./out`), which behaves exactly like the **Save folder** setting in the Android app: it is created when missing, single-file books are written as `<Author - Title>.<ext>` directly inside it, and multi-chapter books get an `<Author - Title>/` subfolder with `<NNNN> <Chapter>.<ext>` files (disable the subfolder with `--no-book-dir`). The format comes from `--mp3`, `--opus`, `--wav`, or `--output-format`. Like the app, a book without detected chapters is written as one file (`--merge-files` defaults to `0`, meaning the whole book in one file; use `--merge-files <n>` to split it every `n` parts).
@@ -159,6 +161,9 @@ A mid-stream TCP reset comes from the endpoint itself (or a proxy/VPN on the way
 # Convert a book using an online voice (Opus, chapters, inline notes and +50 % speed are the defaults)
 hedgehog-cli -i book.fb2 -o ./out --voice "ru-RU, DmitryNeural" --lexx rules.lexx
 
+# The same, without -i: bare arguments are inputs
+hedgehog-cli book.fb2 -o ./out --voice "ru-RU, DmitryNeural"
+
 # Plain 96 kbps MP3, no chapter splitting, normal speed
 hedgehog-cli -i book.fb2 -o ./out --mp3 --high-bitrate --no-chapters --rate 0
 
@@ -168,8 +173,8 @@ hedgehog-cli -i book.epub -o ./out --offline --offline-voice Dmitry --voices-dir
 # Merge the whole book into a single output file (format taken from the extension)
 hedgehog-cli -i book.fb2 -o "Book.opus" --voice "ru-RU, DmitryNeural"
 
-# Read from stdin / plain text into the save folder
-echo "Привет, мир!" | hedgehog-cli -i - --offline --offline-voice Dmitry -o ./out --mp3
+# Read from stdin / plain text into the save folder (a bare - is stdin too)
+echo "Привет, мир!" | hedgehog-cli - --offline --offline-voice Dmitry -o ./out --mp3
 
 # Generate / save default configuration file (~/.config/hedgehog/config.ini) from CLI arguments
 hedgehog-cli --offline --offline-voice Dmitry --voices-dir ~/EdgeTTS/Voices --save-config

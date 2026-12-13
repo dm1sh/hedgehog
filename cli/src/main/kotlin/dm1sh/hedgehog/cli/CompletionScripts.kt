@@ -160,7 +160,7 @@ internal object CompletionScripts {
         appendLine("        return 0")
         appendLine("    fi")
         appendLine()
-        appendLine("    # Positional argument: books and folders; options only while the word is empty.")
+        appendLine("    # Positional argument: books, folders and stdin; a bare dash is typed by hand.")
         appendLine("    COMPREPLY=( \$(compgen -f -- \"\$cur\") )")
         appendLine("    compopt -o filenames 2>/dev/null")
         appendLine("}")
