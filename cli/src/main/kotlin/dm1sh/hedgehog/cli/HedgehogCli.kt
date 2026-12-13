@@ -116,7 +116,9 @@ data class CliOptions(
     var showHelp: Boolean = false,
     var showVersion: Boolean = false,
     /* `--completion <shell>`: print a completion script and exit. */
-    var completionShell: String? = null
+    var completionShell: String? = null,
+    /* `--bench-offline`: measure the vendor engine on this machine and exit. */
+    var benchOffline: Boolean = false
 )
 
 private data class PartJobSpec(
@@ -205,6 +207,20 @@ fun main(args: Array<String>) {
         runBlocking {
             activeCliScopeJob = coroutineContext[Job]
             val opts = parseArgs(args)
+
+            if (opts.benchOffline) {
+                val voicesDir: File = opts.voicesDir.takeIf { it.exists() }
+                    ?: File(System.getProperty("user.home"), "EdgeTTS/Voices")
+                val installed = voicesDir.listFiles()
+                    .orEmpty()
+                    .filter { OfflineTtsEngine.voiceInstalled(it) }
+                    .sortedBy { it.name.lowercase(Locale.ROOT) }
+                val target: File = opts.offlineVoice?.let { File(voicesDir, it) }
+                    ?: installed.firstOrNull()
+                    ?: voicesDir
+                OfflineBench.run(target, opts.maxThreads)
+                return@runBlocking
+            }
 
             opts.completionShell?.let { shell ->
                 val script = CompletionScripts.script(shell)
@@ -456,6 +472,8 @@ private fun parseArgs(args: Array<String>): CliOptions {
         }
 
         when {
+            arg == "--bench-offline" -> opts.benchOffline = true
+
             arg == "--completion" || arg == "-C" -> opts.completionShell = requireNext(arg)
             arg.startsWith("--completion=") -> opts.completionShell = arg.substringAfter("=")
 
@@ -740,6 +758,8 @@ private fun printHelp() {
           -q, --quiet                      Suppress progress output
           --verbose                        Show stream diagnostics (retries, fallbacks, per-part warnings)
           --completion <shell>             Print a completion script for bash, fish or zsh to stdout
+          --bench-offline                  Measure offline synthesis speed (latency, RTF, scaling) and exit
+                                           Uses --voices-dir and --offline-voice when given
           --                               Treat every following argument as an input path
           -h, --help                       Show this help message
           -V, --version                    Show version

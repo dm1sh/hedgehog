@@ -42,7 +42,8 @@ internal object CompletionScripts {
         Opt("version", "V", help = "Show version"),
         Opt("quiet", "q", help = "Suppress progress output"),
         Opt("verbose", null, help = "Show stream diagnostics (retries, fallbacks, warnings)"),
-        Opt("completion", null, "shell", SHELLS, help = "Print a completion script for bash, fish or zsh")
+        Opt("completion", null, "shell", SHELLS, help = "Print a completion script for bash, fish or zsh"),
+        Opt("bench-offline", null, help = "Measure offline synthesis speed and exit")
     )
 
     private val VALUE_OPTS = listOf(
