@@ -133,7 +133,16 @@ This produces a self-executing binary at `cli/build/libs/hedgehog-cli` (and `cli
 - **Restart delay** — a failed stream reconnects after `4` s on average, like the app, but spread by ±20 % (`3.2`–`4.8` s) so that streams failing together do not reconnect in lockstep and get reset again.
 - **Network pre-check** — like the app, the CLI checks `api.msedgeservices.com:443` before opening a stream; if it is unreachable and an offline voice is available, that part is synthesized offline (the warning shows the voice name), otherwise online synthesis is still attempted.
 - **Proxy** — the standard variables are honored, exactly like curl reads them: `HTTPS_PROXY`/`https_proxy`, `ALL_PROXY`/`all_proxy`, `HTTP_PROXY`/`http_proxy` (also used for https when no https-specific one is set) and `NO_PROXY`/`no_proxy`. Schemes: `http://`, `https://` (both are CONNECT proxies), `socks4://`, `socks5://`, `socks5h://` (DNS resolved by the proxy) or a bare `host:port`. Credentials can be passed as `http://user:pass@host:port`; they are never echoed. Everything goes through it — synthesis streams, the GEC clock sync, the voices list, the reachability check and offline voice downloads — and the startup banner prints the proxy in use, so "wrong proxy" never looks like "server is down" again.
-- **Diagnostics** — silent by default: a healthy run prints the banner, the progress line and the result. `-v`/`--verbose` adds the stream diagnostics on **stderr** — network errors (with the HTTP status when available), idle timeouts, empty server responses, restart/fallback decisions, the proxy in use and the retry totals. They are prefixed `Warning: part N: …` and never corrupt the progress line or the stdout output paths; a part reports its first error, then every fifth retry, and `succeeded after N retried attempt(s)` when it recovers. Errors that lose a part are printed even without `--verbose`.
+- **Shell completion** — `hedgehog-cli --completion bash|fish|zsh` prints a completion script to stdout and exits, so the three install lines are copy-paste:
+
+  ```bash
+  hedgehog-cli --completion bash > ~/.local/share/bash-completion/completions/hedgehog-cli
+  hedgehog-cli --completion zsh  > ~/.zfunc/_hedgehog-cli     # and: fpath=(~/.zfunc $fpath) before compinit
+  hedgehog-cli --completion fish > ~/.config/fish/completions/hedgehog-cli.fish
+  ```
+
+  The scripts complete every option of this version, the `--output-format`/`--completion`/offline-voice values, and online voice names in the space-free `en-GB-RyanNeural` spelling (paths fall back to the shell's own file completion). An unknown shell is an error on stderr with exit code `2`. Because they are generated from the CLI's own option table, they always match `--help`.
+- **Diagnostics** — silent by default: a healthy run prints the banner, the progress line and the result. `--verbose` adds the stream diagnostics on **stderr** — network errors (with the HTTP status when available), idle timeouts, empty server responses, restart/fallback decisions, the proxy in use and the retry totals. They are prefixed `Warning: part N: …` and never corrupt the progress line or the stdout output paths; a part reports its first error, then every fifth retry, and `succeeded after N retried attempt(s)` when it recovers. Errors that lose a part are printed even without `--verbose`.
 
 #### `Warning: part N: network error: stream failed: Connection reset`
 

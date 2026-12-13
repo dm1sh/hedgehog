@@ -114,7 +114,9 @@ data class CliOptions(
     /* Stream diagnostics (retries, fallback decisions, per-part warnings) are off unless asked for. */
     var verbose: Boolean = false,
     var showHelp: Boolean = false,
-    var showVersion: Boolean = false
+    var showVersion: Boolean = false,
+    /* `--completion <shell>`: print a completion script and exit. */
+    var completionShell: String? = null
 )
 
 private data class PartJobSpec(
@@ -203,6 +205,20 @@ fun main(args: Array<String>) {
         runBlocking {
             activeCliScopeJob = coroutineContext[Job]
             val opts = parseArgs(args)
+
+            opts.completionShell?.let { shell ->
+                val script = CompletionScripts.script(shell)
+                if (script == null) {
+                    System.err.println(
+                        "Error: unsupported shell '$shell'. Supported shells: " +
+                            CompletionScripts.supportedShells.joinToString(", ")
+                    )
+                    exitCode = 2
+                } else {
+                    print(script)
+                }
+                return@runBlocking
+            }
 
             if (opts.showVersion) {
                 val ver = object {}.javaClass.`package`?.implementationVersion ?: "1.4.0"
@@ -440,10 +456,13 @@ private fun parseArgs(args: Array<String>): CliOptions {
         }
 
         when {
+            arg == "--completion" || arg == "-C" -> opts.completionShell = requireNext(arg)
+            arg.startsWith("--completion=") -> opts.completionShell = arg.substringAfter("=")
+
             arg == "-h" || arg == "--help" -> opts.showHelp = true
             arg == "-V" || arg == "--version" -> opts.showVersion = true
             arg == "-q" || arg == "--quiet" -> opts.quiet = true
-            arg == "--verbose" || arg == "-v" -> opts.verbose = true
+            arg == "--verbose" -> opts.verbose = true
 
             arg == "-i" || arg == "--input" -> opts.inputs.add(requireNext(arg))
             arg.startsWith("--input=") -> opts.inputs.add(arg.substringAfter("="))
@@ -615,7 +634,15 @@ private fun parseArgs(args: Array<String>): CliOptions {
         }
         i++
     }
+    opts.onlineVoice = normalizeOnlineVoiceSpelling(opts.onlineVoice)
     return opts
+}
+
+/** Accepts `en-GB-RyanNeural` as well as the canonical `en-GB, RyanNeural`, in every mode. */
+private fun normalizeOnlineVoiceSpelling(voice: String): String {
+    val trimmed = voice.trim()
+    val match = Regex("^([a-zA-Z]{2,3}-[a-zA-Z]{2,4}(?:-[a-zA-Z]+)?)-([A-Za-z]+Neural)$").find(trimmed)
+    return if (match != null) "${match.groupValues[1]}, ${match.groupValues[2]}" else voice
 }
 
 private fun setOutputFormat(opts: CliOptions, raw: String) {
@@ -694,7 +721,8 @@ private fun printHelp() {
           -c, --config <file>              Load configuration file (default: ~/.config/hedgehog/config.ini)
           --save-config [file]             Generate/save configuration file from the passed CLI arguments
           -q, --quiet                      Suppress progress output
-          -v, --verbose                    Show stream diagnostics (retries, fallbacks, per-part warnings)
+          --verbose                        Show stream diagnostics (retries, fallbacks, per-part warnings)
+          --completion <shell>             Print a completion script for bash, fish or zsh to stdout
           -h, --help                       Show this help message
           -V, --version                    Show version
 
@@ -720,6 +748,11 @@ private fun printHelp() {
           # Download offline voices or list available voices on Linux
           hedgehog-cli --download-offline-voices --voices-dir ~/EdgeTTS/Voices
           hedgehog-cli --list-voices
+
+        Shell completion:
+          hedgehog-cli --completion bash > ~/.local/share/bash-completion/completions/hedgehog-cli
+          hedgehog-cli --completion zsh  > ~/.zfunc/_hedgehog-cli    (add ~/.zfunc to the fpath)
+          hedgehog-cli --completion fish > ~/.config/fish/completions/hedgehog-cli.fish
 
         Environment:
           HTTPS_PROXY, ALL_PROXY, HTTP_PROXY (or the lowercase forms) and NO_PROXY are honored,
