@@ -14,7 +14,9 @@ import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 object OfflineTtsEngine {
 
@@ -34,12 +36,14 @@ object OfflineTtsEngine {
     @Volatile
     private var semaphore = Semaphore(defaultJobs)
 
-    private val sessionInitLock = Any()
-    private val sessionPool = ConcurrentLinkedQueue<CachedSession>()
+    /* Concurrent SpeakSsml calls can race inside the embedded runtime's process-global SSML
+       tokenizer (previously observed as an MTE/SEGV_MTESERR crash). Serialize synthesis and session
+       creation/destruction. StopSpeakingAsync deliberately stays outside this lock so it can abort
+       the synchronous SpeakSsml call currently holding it. */
+    private val nativeLock = ReentrantLock()
+    private val releaseRequested = AtomicBoolean(false)
     private val activeSessions = ConcurrentHashMap.newKeySet<CachedSession>()
-
-    @Volatile
-    private var poolVoiceDir: String = ""
+    private var cachedSession: CachedSession? = null
 
     private val parsedVoiceCache = ConcurrentHashMap<String, Voice>()
     private val resolvedKeyCache = ConcurrentHashMap<String, String>()
@@ -185,8 +189,20 @@ object OfflineTtsEngine {
     }
 
     fun releaseIdleSessions() {
-        synchronized(sessionInitLock) {
-            drainPoolLocked()
+        /* Do not make cancel/stop wait behind SpeakSsml, which is a blocking SDK call. */
+        if (!nativeLock.tryLock()) {
+            releaseRequested.set(true)
+            return
+        }
+        try {
+            if (activeSessions.isEmpty()) {
+                releaseRequested.set(false)
+                resetSessionLocked()
+            } else {
+                releaseRequested.set(true)
+            }
+        } finally {
+            nativeLock.unlock()
         }
     }
 
@@ -196,73 +212,88 @@ object OfflineTtsEngine {
         val licensed: Boolean
     )
 
-    private fun borrowSession(voiceDir: String): CachedSession {
-        if (poolVoiceDir != voiceDir) {
-            synchronized(sessionInitLock) {
-                if (poolVoiceDir != voiceDir) {
-                    drainPoolLocked()
-                    poolVoiceDir = voiceDir
-                }
-            }
-        }
-        while (true) {
-            val pooled = sessionPool.poll() ?: break
-            if (pooled.voiceDir == voiceDir) {
-                return pooled
-            } else {
-                synchronized(sessionInitLock) {
-                    pooled.closeQuietly()
-                }
-            }
-        }
-        return synchronized(sessionInitLock) {
-            val v = parsedVoiceCache.getOrPut(voiceDir) { parseVoice(voiceDir) }
-            val key = resolvedKeyCache.getOrPut(voiceDir) { resolveKey(voiceDir, v.licensed) }
-            val config = EmbeddedSpeechConfig.fromPath(voiceDir)
+    /** Must be called with [nativeLock] held. Only one SpeechSynthesizer is kept alive. */
+    private fun getOrCreateSessionLocked(voiceDir: String): CachedSession {
+        val existing = cachedSession
+        if (existing != null && existing.voiceDir == voiceDir) return existing
+        resetSessionLocked()
+
+        val voice = parsedVoiceCache.getOrPut(voiceDir) { parseVoice(voiceDir) }
+        val key = resolvedKeyCache.getOrPut(voiceDir) { resolveKey(voiceDir, voice.licensed) }
+        val config = EmbeddedSpeechConfig.fromPath(voiceDir)
+        try {
+            // The embedded Speech SDK ships Microsoft’s 1DS ("OneCollector") telemetry extension and
+            // starts it by default whenever an embedded TTS session is created: it would upload
+            // usage/device metadata to mobile.events.data.microsoft.com even though synthesis runs
+            // fully offline. Both properties are read by the SDK before the 1DS manager is created,
+            // so opting out here keeps the offline engine completely offline.
+            config.setProperty("EmbeddedSpeech-DisableTelemetry", "true")
+            config.setProperty("EmbeddedSpeech-TelemetrySamplingRatio", "0")
+            config.setSpeechSynthesisVoice(voice.name, key)
+            config.setSpeechSynthesisOutputFormat(SpeechSynthesisOutputFormat.Riff24Khz16BitMonoPcm)
+            val synthesizer = SpeechSynthesizer(config, null)
+            return CachedSession(voiceDir, voice, config, synthesizer).also { cachedSession = it }
+        } catch (t: Throwable) {
             try {
-                // The embedded Speech SDK ships Microsoft's 1DS ("OneCollector") telemetry extension and
-                // starts it by default whenever an embedded TTS session is created: it would upload
-                // usage/device metadata to mobile.events.data.microsoft.com even though synthesis runs
-                // fully offline. Both properties are read by the SDK before the 1DS manager is created
-                // (EmbeddedSpeechConfig.setProperty forwards them to the same native config object), so
-                // opting out here keeps the offline engine completely offline.
-                config.setProperty("EmbeddedSpeech-DisableTelemetry", "true")
-                config.setProperty("EmbeddedSpeech-TelemetrySamplingRatio", "0")
-                config.setSpeechSynthesisVoice(v.name, key)
-                config.setSpeechSynthesisOutputFormat(SpeechSynthesisOutputFormat.Riff24Khz16BitMonoPcm)
-                val synthesizer = SpeechSynthesizer(config, null)
-                CachedSession(voiceDir, v, config, synthesizer)
-            } catch (t: Throwable) {
-                try {
-                    config.close()
-                } catch (_: Throwable) {
+                config.close()
+            } catch (_: Throwable) {
+            }
+            throw t
+        }
+    }
+
+    /** Must be called with [nativeLock] held. */
+    private fun resetSessionLocked(expected: CachedSession? = null) {
+        val existing = cachedSession ?: return
+        if (expected != null && existing !== expected) return
+        cachedSession = null
+        existing.closeQuietly()
+    }
+
+    /** Must be called with [nativeLock] held, after an active synthesis has left the session. */
+    private fun releasePendingSessionLocked() {
+        if (activeSessions.isEmpty() && releaseRequested.compareAndSet(true, false)) {
+            resetSessionLocked()
+        }
+    }
+
+    /** Must be called with [nativeLock] held. */
+    private fun synthesizeOneLocked(
+        voiceDir: String,
+        text: String,
+        rate: String,
+        pitch: String,
+        shouldAbort: () -> Boolean
+    ): ByteArray {
+        val session = getOrCreateSessionLocked(voiceDir)
+        activeSessions.add(session)
+        var sessionHealthy = false
+        try {
+            if (shouldAbort()) return ByteArray(0)
+            val ssml = buildSsml(session.voice, text, rate, pitch)
+            val result = session.synthesizer.SpeakSsml(ssml)
+            try {
+                if (shouldAbort()) return ByteArray(0)
+                if (result.reason == ResultReason.SynthesizingAudioCompleted) {
+                    val audioData = result.audioData
+                    if (audioData != null && audioData.isNotEmpty()) {
+                        sessionHealthy = true
+                        return audioData
+                    }
+                } else if (!shouldAbort()) {
+                    val details = SpeechSynthesisCancellationDetails.fromResult(result)
+                    System.err.println("$TAG: FAIL reason=${details.reason} code=${details.errorCode} details=${details.errorDetails}")
                 }
-                throw t
+            } finally {
+                result.close()
+            }
+        } finally {
+            activeSessions.remove(session)
+            if (!sessionHealthy || shouldAbort()) {
+                resetSessionLocked(session)
             }
         }
-    }
-
-    private fun returnSession(session: CachedSession) {
-        if (poolVoiceDir == session.voiceDir) {
-            sessionPool.offer(session)
-        } else {
-            synchronized(sessionInitLock) {
-                session.closeQuietly()
-            }
-        }
-    }
-
-    private fun discardSession(session: CachedSession) {
-        synchronized(sessionInitLock) {
-            session.closeQuietly()
-        }
-    }
-
-    private fun drainPoolLocked() {
-        while (true) {
-            val s = sessionPool.poll() ?: break
-            s.closeQuietly()
-        }
+        return ByteArray(0)
     }
 
     private fun synthesizeRawBlocking(
@@ -274,45 +305,26 @@ object OfflineTtsEngine {
     ): ByteArray {
         for (attempt in 0..1) {
             if (shouldAbort()) return ByteArray(0)
-            val session = try {
-                borrowSession(voiceDir)
-            } catch (t: Throwable) {
-                if (attempt == 1 || shouldAbort()) throw t
-                continue
-            }
-            activeSessions.add(session)
-            var sessionHealthy = false
-            try {
-                if (shouldAbort()) return ByteArray(0)
-                val ssml = buildSsml(session.voice, text, rate, pitch)
-                val result = session.synthesizer.SpeakSsml(ssml)
-                try {
-                    if (shouldAbort()) return ByteArray(0)
-                    if (result.reason == ResultReason.SynthesizingAudioCompleted) {
-                        val audioData = result.audioData
-                        if (audioData != null && audioData.isNotEmpty()) {
-                            sessionHealthy = true
-                            return audioData
-                        }
-                    } else if (!shouldAbort()) {
-                        val details = SpeechSynthesisCancellationDetails.fromResult(result)
-                        System.err.println("$TAG: FAIL reason=${details.reason} code=${details.errorCode} details=${details.errorDetails}")
-                    }
-                } finally {
-                    result.close()
+            val audio = try {
+                nativeLock.withLock {
+                    val result = if (shouldAbort()) ByteArray(0)
+                    else synthesizeOneLocked(voiceDir, text, rate, pitch, shouldAbort)
+                    releasePendingSessionLocked()
+                    result
                 }
             } catch (t: Throwable) {
                 if (!shouldAbort()) {
                     System.err.println("$TAG: SpeakSsml attempt ${attempt + 1} failed: ${t.message}")
                 }
-            } finally {
-                activeSessions.remove(session)
-                if (sessionHealthy && !shouldAbort()) {
-                    returnSession(session)
-                } else {
-                    discardSession(session)
+                /* SDK failures can leave a session unusable; close it under the same lock before retry. */
+                nativeLock.withLock {
+                    resetSessionLocked()
+                    releasePendingSessionLocked()
                 }
+                ByteArray(0)
             }
+            if (audio.isNotEmpty()) return audio
+            if (shouldAbort()) return ByteArray(0)
         }
         return ByteArray(0)
     }
