@@ -43,7 +43,8 @@ internal object CompletionScripts {
         Opt("quiet", "q", help = "Suppress progress output"),
         Opt("verbose", null, help = "Show stream diagnostics (retries, fallbacks, warnings)"),
         Opt("completion", null, "shell", SHELLS, help = "Print a completion script for bash, fish or zsh"),
-        Opt("bench-offline", null, help = "Measure offline synthesis speed and exit")
+        Opt("bench-offline", null, help = "Measure offline synthesis speed and exit"),
+        Opt("benchmark-online", null, help = "Measure online synthesis speed with fresh text")
     )
 
     private val VALUE_OPTS = listOf(
@@ -65,6 +66,7 @@ internal object CompletionScripts {
         Opt("timeout", null, "sec", help = "Silence timeout before a stream restart, 0 = none"),
         Opt("restart-delay", null, "sec", help = "Alias of --timeout"),
         Opt("merge-files", null, "n", help = "Parts per merged audio file, 0 = whole book"),
+        Opt("bench-calls", null, "n", help = "Calls per benchmark step"),
         Opt("config", "c", "file", file = true, help = "Configuration file to read"),
         Opt("save-config", null, "file", file = true, help = "Write the current settings to a file")
     )

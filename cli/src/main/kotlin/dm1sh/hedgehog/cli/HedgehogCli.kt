@@ -117,8 +117,11 @@ data class CliOptions(
     var showVersion: Boolean = false,
     /* `--completion <shell>`: print a completion script and exit. */
     var completionShell: String? = null,
-    /* `--bench-offline`: measure the vendor engine on this machine and exit. */
-    var benchOffline: Boolean = false
+    /* `--bench-offline` / `--benchmark-online`: measure synthesis speed and exit. */
+    var benchOffline: Boolean = false,
+    var benchmarkOnline: Boolean = false,
+    /* `--bench-calls <n>`: how many synthesis calls each benchmark step issues. */
+    var benchCalls: Int = 24
 )
 
 private data class PartJobSpec(
@@ -218,7 +221,18 @@ fun main(args: Array<String>) {
                 val target: File = opts.offlineVoice?.let { File(voicesDir, it) }
                     ?: installed.firstOrNull()
                     ?: voicesDir
-                OfflineBench.run(target, opts.maxThreads)
+                OfflineBench.run(target, threadsMax = opts.maxThreads, calls = opts.benchCalls)
+                return@runBlocking
+            }
+
+            if (opts.benchmarkOnline) {
+                OnlineBench.run(
+                    voice = opts.onlineVoice,
+                    threads = opts.maxThreads,
+                    calls = opts.benchCalls,
+                    rate = opts.rate,
+                    pitch = opts.pitch
+                )
                 return@runBlocking
             }
 
@@ -473,6 +487,9 @@ private fun parseArgs(args: Array<String>): CliOptions {
 
         when {
             arg == "--bench-offline" -> opts.benchOffline = true
+            arg == "--benchmark-online" -> opts.benchmarkOnline = true
+            arg == "--bench-calls" -> opts.benchCalls = requireNext(arg).toIntOrNull()?.coerceIn(1, 500) ?: opts.benchCalls
+            arg.startsWith("--bench-calls=") -> opts.benchCalls = arg.substringAfter("=").toIntOrNull()?.coerceIn(1, 500) ?: opts.benchCalls
 
             arg == "--completion" || arg == "-C" -> opts.completionShell = requireNext(arg)
             arg.startsWith("--completion=") -> opts.completionShell = arg.substringAfter("=")
@@ -759,7 +776,10 @@ private fun printHelp() {
           --verbose                        Show stream diagnostics (retries, fallbacks, per-part warnings)
           --completion <shell>             Print a completion script for bash, fish or zsh to stdout
           --bench-offline                  Measure offline synthesis speed (latency, RTF, scaling) and exit
-                                           Uses --voices-dir and --offline-voice when given
+                                           Uses --voices-dir and --offline-voice; sweeps 1..2x cores threads
+          --benchmark-online               Measure online (Edge TTS) speed with fresh random text per call
+                                           Uses --voice, --threads, --rate, --pitch and --bench-calls
+          --bench-calls <n>                Calls per benchmark step (default 24)
           --                               Treat every following argument as an input path
           -h, --help                       Show this help message
           -V, --version                    Show version

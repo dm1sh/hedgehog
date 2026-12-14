@@ -142,7 +142,12 @@ This produces a self-executing binary at `cli/build/libs/hedgehog-cli` (and `cli
   ```
 
   The scripts complete every option of this version, the `--output-format`/`--completion`/offline-voice values, and online voice names in the space-free `en-GB-RyanNeural` spelling (paths fall back to the shell's own file completion). An unknown shell is an error on stderr with exit code `2`. Because they are generated from the CLI's own option table, they always match `--help`.
-- **Offline speed** — `--bench-offline` reports the offline engine's throughput on *your* machine (per-call latency, fixed per-call cost, chars/s, realtime factor, and the concurrency scaling curve) and exits without touching the conversion path: `hedgehog-cli --bench-offline --voices-dir ~/EdgeTTS/Voices --offline-voice Dmitry -j 2`. Why there is no GPU/NPU switch to benchmark is documented in [`docs/offline-tts-accelerators.md`](docs/offline-tts-accelerators.md): the vendor engine is a CPU-only ONNX Runtime with int8 recurrent models and private streaming operators.
+- **Speed benchmarks** — `--bench-offline` measures the offline engine on *your* machine (per-call latency, fixed per-call cost, chars/s, and the concurrency curve up to `2 × cores`), and `--benchmark-online` measures the Edge endpoint. Both use freshly worded natural sentences for every call, so the online run cannot be answered from the endpoint's per-text cache. `--bench-calls <n>` sets the sample count. Neither flag touches the conversion path.
+  ```bash
+  hedgehog-cli --bench-offline --voices-dir ~/EdgeTTS/Voices --offline-voice Dmitry -j 4
+  hedgehog-cli --benchmark-online --voice ru-RU-DmitryNeural -j 8 --bench-calls 24
+  ```
+  Why there is no GPU/NPU switch to benchmark is documented in [`docs/offline-tts-accelerators.md`](docs/offline-tts-accelerators.md): the vendor engine is a CPU-only ONNX Runtime with int8 recurrent models and private streaming operators.
 - **Diagnostics** — silent by default: a healthy run prints the banner, the progress line and the result. `--verbose` adds the stream diagnostics on **stderr** — network errors (with the HTTP status when available), idle timeouts, empty server responses, restart/fallback decisions, the proxy in use and the retry totals. They are prefixed `Warning: part N: …` and never corrupt the progress line or the stdout output paths; a part reports its first error, then every fifth retry, and `succeeded after N retried attempt(s)` when it recovers. Errors that lose a part are printed even without `--verbose`.
 
 #### `Warning: part N: network error: stream failed: Connection reset`

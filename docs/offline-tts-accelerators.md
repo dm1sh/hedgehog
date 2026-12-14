@@ -176,16 +176,57 @@ small change, and the first item is a hard blocker:
 
 ---
 
-## 6. Prototype
+## 6. Prototypes
 
-`cli/src/main/kotlin/dm1sh/hedgehog/cli/OfflineBench.kt` (+ a `--bench-offline` flag) measures the
-figures above on the user's own machine and voice, so the conclusion can be re-checked on real
-hardware (an AVX2 desktop, an ARM laptop, an Android device via `adb shell`):
+Both benchmarks live behind flags on the research branch and never touch the production
+conversion path.
+
+### Offline
 
 ```bash
-hedgehog-cli --bench-offline --voices-dir ~/EdgeTTS/Voices --offline-voice Dmitry --threads 2
+hedgehog-cli --bench-offline --voices-dir ~/EdgeTTS/Voices --offline-voice Dmitry -j 4
 ```
 
-It reports per-call latency, fixed cost, chars/s, RTF, and the concurrency scaling curve — i.e.
-exactly the numbers that decide whether an accelerator would help on that machine. Nothing in the
-production path changes.
+Sweeps concurrency from 1 to **2 × core count** — the engine already clamps its own worker pool to
+the core count (`OfflineTtsEngine.setMaxJobs`), so more sessions than that only queue and make the
+run longer without measuring anything new. Each call uses freshly worded natural sentences
+(gender-correct Russian, length-correct English), so the numbers are not tied to one phrase.
+Reported through 1k characters, because per-call text lengths now vary.
+
+```
+threads=1  wall=  2710 ms  chars=  1304   481 chars/s  2078.22 ms/1k chars  (audio 51.7 s)
+threads=2  wall=   712 ms  chars=   707   993 chars/s  1007.07 ms/1k chars  (audio 28.3 s)
+threads=3  wall=   936 ms  chars=   826   882 chars/s  1133.17 ms/1k chars  (audio 33.1 s)
+threads=4  wall=  1088 ms  chars=  1004   923 chars/s  1083.67 ms/1k chars  (audio 39.4 s)
+
+per-call: fixed 57.8 ms + 1.658 ms/char  ->  10% of a 300-char part is fixed cost
+```
+
+The fixed/marginal split is a two-point fit over **differently worded texts of the same length**
+(5 samples per point, 300 vs 1500 chars), so the intercept reflects the pipeline, not one lucky
+sentence.
+
+### Online
+
+```bash
+hedgehog-cli --benchmark-online --voice ru-RU-DmitryNeural -j 8 --bench-calls 24
+```
+
+Measures the real endpoint through `SocketEdgeTtsWorker.synthesizePart`. Text is regenerated for
+**every call**, and each run gets a fresh random seed plus a per-run nonce, because the Edge
+endpoint caches synthesized audio per text+voice+prosody: a fixed benchmark sentence would
+measure cache hits. Two runs with identical arguments:
+
+```
+run 1: A familiar journalist thoughtfully flipped through a small lante...
+run 2: The careful pilot closely examined a faded photograph on the top...
+```
+
+```
+calls=6 ok=6 failed=0  wall=7570 ms  audio=259.6 s  34.3x realtime  213 chars/s
+latency: best 4940 ms  median 7039 ms  mean 6390 ms  worst 7444 ms
+```
+
+Note that online latency here is dominated by the *server-side* wait for a fresh (uncached)
+synthesis — that is the honest conversion cost, and it is what makes the caching shortcut so
+tempting. `--bench-calls` controls the sample count for both modes.
